@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --extra train --extra server --frozen
+      - name: Lint
+        run: make lint
+      - name: Test
+        run: make test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      # PaySim needs a Kaggle login to download, so CI trains on generated data of the
+      # same shape; the real model is trained locally (make data train).
+      - name: Train on synthetic data
+        run: uv sync --extra train --extra server --frozen && make train-synthetic
+      - name: Build image
+        run: docker build -t fraud-detection-api .
+      - name: Smoke-test container
+        run: |
+          docker run -d -p 8000:8000 --name api fraud-detection-api
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          curl -sf -X POST localhost:8000/score -H 'Content-Type: application/json' \
+            -d '{"type":"TRANSFER","amount":850000,"step":340,"recipient":"C1234567890","recipient_balance":0}'
+          curl -sf 'localhost:8000/replay?hour=9' > /dev/null

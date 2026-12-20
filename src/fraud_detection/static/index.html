@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fraud Detection | Dylan Kennedy</title>
+  <meta name="description" content="Live fraud detection model for mobile-money payments: watch it score a stream of transactions it has never seen, with the evidence behind its accuracy." />
+  <!-- Where the scoring API lives. Empty = same server as this page. `make site` sets it for the static copy. -->
+  <meta name="api-base" content="" />
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="base.css" />
+  <style>
+    /* ---- Replay ---- */
+    .player { padding: 18px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .play { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
+    .play:hover { background: var(--accent-dk); }
+    .play:disabled { opacity: .55; cursor: not-allowed; }
+    .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 9px; overflow: hidden; }
+    .seg button { border: 0; background: var(--bg); padding: 8px 12px; font-size: .82rem; font-weight: 600; color: var(--muted); }
+    .seg button[aria-pressed="true"] { background: var(--accent-lt); color: var(--accent); }
+    .clock { margin-left: auto; text-align: right; }
+    .clock b { display: block; font-size: 1.25rem; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+    .clock span { font-size: .76rem; color: var(--muted); }
+    .progress { height: 3px; background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); overflow: hidden; }
+    .progress i { display: block; height: 100%; width: 0; background: var(--accent); }
+    .counters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+    @media (max-width: 980px) { .counters { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .counters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .counter { padding: 13px 14px; }
+    .counter b { display: block; font-size: 1.35rem; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+    .counter span { font-size: .74rem; color: var(--muted); line-height: 1.35; display: block; }
+    .counter.good b { color: var(--good); } .counter.bad b { color: var(--bad); }
+    .stream-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+    @media (max-width: 900px) { .stream-grid { grid-template-columns: 1fr; } }
+    .panel { padding: 16px 18px; }
+    .panel h3 { font-size: .95rem; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+    .panel h3 small { font-size: .74rem; color: var(--muted); font-weight: 500; }
+    .panel .sub { font-size: .78rem; color: var(--muted); margin: 2px 0 10px; }
+    .list { list-style: none; max-height: 430px; overflow: auto; }
+    .list li { border-top: 1px solid var(--border); padding: 9px 2px; font-size: .84rem; }
+    .list li.new { animation: slide .35s ease; }
+    @keyframes slide { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .kind { color: var(--muted); }
+    .why { font-size: .76rem; color: var(--muted); margin-top: 3px; }
+    .tag { font-size: .7rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+    .tag.block { background: var(--bad-lt); color: var(--bad); border-color: var(--bad-bd); }
+    .tag.review { background: var(--warn-lt); color: var(--warn); border-color: var(--warn-bd); }
+    .tag.allow { background: var(--good-lt); color: var(--good); border-color: var(--good-bd); }
+    .truth { margin-left: auto; font-size: .72rem; font-weight: 600; white-space: nowrap; }
+    .truth.fraud { color: var(--bad); } .truth.normal { color: var(--muted); }
+    .score { font-size: .74rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .empty { color: var(--muted); font-size: .84rem; padding: 18px 0; }
+    .ticker li { display: flex; gap: 8px; align-items: center; padding: 6px 2px; }
+    .ticker .score { margin-left: auto; }
+    .missed li { color: #374151; }
+    .note { font-size: .8rem; color: var(--muted); margin-top: 12px; }
+    .glossary { margin-top: 14px; }
+    details summary { cursor: pointer; font-size: .82rem; font-weight: 600; color: var(--accent); list-style: none; }
+    details summary::-webkit-details-marker { display: none; }
+    details summary::before { content: "+ "; }
+    details[open] summary::before { content: "− "; }
+    .icon { width: 20px; height: 20px; flex: none; }
+    .audit { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+    @media (max-width: 640px) { .audit { grid-template-columns: 1fr; } }
+    .audit div { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: .8rem; color: var(--muted); }
+    .audit b { display: block; color: var(--text); font-size: 1.05rem; }
+    .pipeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; counter-reset: s; }
+    @media (max-width: 860px) { .pipeline { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 480px) { .pipeline { grid-template-columns: 1fr; } }
+    .pipe { padding: 16px; }
+    .pipe h4 { font-size: .88rem; margin-bottom: 4px; }
+    .pipe h4::before { counter-increment: s; content: counter(s); display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-lt); color: var(--accent); font-size: .7rem; margin-right: 8px; vertical-align: 1px; }
+    .pipe p { font-size: .8rem; color: var(--muted); line-height: 1.45; }
+    .health-link { margin-top: 14px; text-decoration: none; color: #374151; transition: border-color .15s; }
+    .health-link:hover { border-color: var(--accent); }
+    .health-link .go { color: var(--accent); font-weight: 600; }
+    @media (prefers-reduced-motion: reduce) { .list li.new { animation: none; } html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="https://dckennedy.co.za" title="Dylan Kennedy, portfolio">
+        <img src="logo.png" alt="" /> Dylan Kennedy
+      </a>
+      <nav class="nav" aria-label="Page">
+        <a href="#replay" class="hide-sm">Replay</a>
+        <a href="#performance" class="hide-sm">Performance</a>
+        <a href="monitoring.html">Model health</a>
+        <a href="https://github.com/dckennedy301/fraud-detection-api" target="_blank" rel="noopener">GitHub</a>
+        <span class="status" id="status" role="status"><span class="dot"></span><span id="status-text">Connecting…</span></span>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap">
+      <div class="hero">
+        <p class="eyebrow">Machine learning · fraud detection</p>
+        <h1>Is this payment fraud?</h1>
+        <p class="lede">A fraud model for mobile-money transfers and cash-outs, trained on 1.3 million transactions. It scores each payment in milliseconds, sends the riskiest to a fraud team (sized to what the team can review), blocks the near-certain ones, and says why.</p>
+        <div class="stats">
+          <div class="stat"><div class="stat-num" data-stat="recall">61%</div><div class="stat-label">Of fraud cases caught, reviewing only 0.5% of transactions</div></div>
+          <div class="stat"><div class="stat-num" data-stat="value">92%</div><div class="stat-label">Of the stolen money caught: the largest frauds are the easiest to spot</div></div>
+          <div class="stat"><div class="stat-num" data-stat="block">95%</div><div class="stat-label">Of blocked payments are fraud; everything else uncertain goes to a person</div></div>
+          <div class="stat"><div class="stat-num" data-stat="fa">3.3</div><div class="stat-label">False alerts per 1,000 payments, on days the model never saw</div></div>
+        </div>
+      </div>
+
+      <div class="notice" id="offline" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        <div>
+          <strong>The model server is offline right now.</strong>
+          The model runs on my own server and will be back shortly. This page checks every 30 seconds and reconnects by itself.
+          Meanwhile the replay below plays a saved recording of the model's decisions, the charts still work, and the <a href="https://github.com/dckennedy301/fraud-detection-api" target="_blank" rel="noopener">code and full results are on GitHub</a>.
+        </div>
+      </div>
+
+      <section id="replay" aria-labelledby="replay-title">
+        <div class="section-head">
+          <h2 id="replay-title">Watch it work</h2>
+          <p class="section-sub">Press play to replay the test days hour by hour. Every transaction is one the model never saw in training, scored now by the live API. Alerts show what the fraud team would see; the truth label is shown here so you can judge the model, but a real team only learns it days later.</p>
+        </div>
+
+        <div class="card">
+          <div class="player">
+            <button class="play" id="play" type="button" disabled>
+              <svg class="icon" id="play-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>
+              <span id="play-text">Connecting…</span>
+            </button>
+            <div class="seg" role="group" aria-label="Replay speed">
+              <button type="button" data-speed="1" aria-pressed="true">1×</button>
+              <button type="button" data-speed="4" aria-pressed="false">4×</button>
+              <button type="button" data-speed="12" aria-pressed="false">12×</button>
+            </div>
+            <button class="seg" id="reset" type="button" style="padding:8px 12px;background:var(--bg);font-size:.82rem;font-weight:600;color:var(--muted)">Restart</button>
+            <div class="clock" aria-live="off"><b id="clock">Day 14 · 09:00</b><span id="clock-sub">Hour 1 of the test days</span></div>
+          </div>
+          <div class="progress"><i id="progress"></i></div>
+        </div>
+
+        <div class="counters" aria-live="polite">
+          <div class="card counter"><b id="c-n">0</b><span>Payments scored</span></div>
+          <div class="card counter"><b id="c-review">0</b><span>Sent to the fraud team</span></div>
+          <div class="card counter"><b id="c-block">0</b><span>Blocked outright</span></div>
+          <div class="card counter good"><b id="c-caught">0 of 0</b><span>Fraud cases caught</span></div>
+          <div class="card counter good"><b id="c-value">–</b><span>Of the stolen money stopped</span></div>
+          <div class="card counter"><b id="c-false">0</b><span>False alerts (normal payments flagged)</span></div>
+        </div>
+
+        <div class="stream-grid">
+          <div class="card panel">
+            <h3>Alert queue <small id="queue-note">riskiest first, newest at the top</small></h3>
+            <p class="sub">Blocked or sent for review, with the model's top reasons.</p>
+            <ul class="list" id="alerts"><li class="empty">Press play to start the replay.</li></ul>
+          </div>
+          <div>
+            <div class="card panel">
+              <h3>The stream <small>a sample of each hour</small></h3>
+              <ul class="list ticker" id="ticker" style="max-height:250px"><li class="empty">Waiting for the first hour.</li></ul>
+            </div>
+            <div class="card panel" style="margin-top:18px">
+              <h3>Missed fraud <small id="missed-note"></small></h3>
+              <p class="sub">Fraud the model let through: the honest part of the picture.</p>
+              <ul class="list missed" id="missed" style="max-height:200px"><li class="empty">None yet.</li></ul>
+            </div>
+          </div>
+        </div>
+        <details class="glossary">
+          <summary>How the decisions work</summary>
+          <p class="note"><b>Review:</b> the fraud team can check about 0.5% of transfers and cash-outs, so the review line is set where alerts fit that budget. <b>Block:</b> only at scores where at least 90% of alerts were fraud in validation. <b>Allow:</b> everything else, and every payment type fraud never uses (payments to merchants, deposits). <b>Reasons</b> are SHAP values: how much each fact pushed this payment's score up. Amounts are in the simulation's own currency.</p>
+        </details>
+      </section>
+
+      <section id="performance" aria-labelledby="perf-title">
+        <div class="section-head">
+          <h2 id="perf-title">How well does it work?</h2>
+          <p class="section-sub" id="perf-sub">Every chart comes from the training run behind the live model. The split is by time, as the model is used: train on the earlier days, choose the thresholds on the next three, and report on the last three, which are never used for anything else. Hover or tap a chart for exact values.</p>
+        </div>
+        <div class="charts">
+          <div class="card chart-card">
+            <h3>Catching fraud without drowning in alerts</h3>
+            <p class="cap" id="cap-budget"></p>
+            <div class="legend"><span><i style="border-color:var(--series-model)"></i>Fraud cases caught</span><span><i style="border-color:var(--series-compare)"></i>Stolen value caught</span></div>
+            <div class="chart" id="chart-budget"></div>
+            <details><summary>Show the data</summary><div class="table-scroll" id="table-budget"></div></details>
+          </div>
+          <div class="card chart-card">
+            <h3>Better than the baselines</h3>
+            <p class="cap" id="cap-pr"></p>
+            <div class="legend"><span><i style="border-color:var(--series-model)"></i>XGBoost</span><span><i style="border-color:var(--series-compare)"></i>Logistic regression</span><span><i class="dash" style="border-color:var(--series-context)"></i>Largest payments first</span></div>
+            <div class="chart" id="chart-pr"></div>
+            <details><summary>Show the data</summary><div class="table-scroll" id="table-pr"></div></details>
+          </div>
+          <div class="card chart-card">
+            <h3>Fraud never sleeps</h3>
+            <p class="cap" id="cap-hour"></p>
+            <div class="legend"><span><i style="border-color:var(--series-model)"></i>Share of fraud</span><span><i style="border-color:var(--series-compare)"></i>Share of normal payments</span></div>
+            <div class="chart" id="chart-hour"></div>
+            <details><summary>Show the data</summary><div class="table-scroll" id="table-hour"></div></details>
+          </div>
+          <div class="card chart-card">
+            <h3>How the model learned</h3>
+            <p class="cap" id="cap-training"></p>
+            <div class="legend"><span><i style="border-color:var(--series-compare)"></i>Training days</span><span><i style="border-color:var(--series-model)"></i>Validation days</span></div>
+            <div class="chart" id="chart-training"></div>
+            <details><summary>Show the data</summary><div class="table-scroll" id="table-training"></div></details>
+          </div>
+        </div>
+        <div class="card why-auc">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          <div id="audit"><strong>What the model is not allowed to see.</strong> In this simulated data, 98% of fraud moves the sender's entire balance, and no normal payment does. A model given the sender's balance is almost perfect, which says more about the simulator than about fraud, so those fields are left out.</div>
+        </div>
+        <div class="card why-auc">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+          <div id="why"><strong>Why not accuracy?</strong> Only about 1 payment in 640 is fraud, so allowing everything is 99.8% accurate and catches nothing. What matters is how much fraud is caught for the alerts a team can handle, and how much money that saves.</div>
+        </div>
+        <a class="card why-auc health-link" href="monitoring.html">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <div><strong>Is it still working today?</strong> Fraudsters adapt. The <span class="go">Model health page →</span> tracks alert volume, detection on confirmed fraud and drift every day, and shows the latest champion vs challenger review.</div>
+        </a>
+      </section>
+
+      <section aria-labelledby="how-title">
+        <div class="section-head">
+          <h2 id="how-title">How it's built</h2>
+          <p class="section-sub">A small production-style pipeline, from raw transactions to a live API.</p>
+        </div>
+        <div class="pipeline">
+          <div class="card pipe"><h4>Data</h4><p>PaySim: a month of simulated mobile-money traffic. Days with simulator gaps are left out, and the split is by time.</p></div>
+          <div class="card pipe"><h4>Features</h4><p>The payment, plus the recipient's history from a feature store: mule accounts receive from many victims, usually soon after opening.</p></div>
+          <div class="card pipe"><h4>Model</h4><p>XGBoost with early stopping, tracked in MLflow, compared against baselines, and audited for leakage.</p></div>
+          <div class="card pipe"><h4>Decision</h4><p>A review line sized to the fraud team's capacity, a block line for near-certain fraud, and SHAP reasons for every alert.</p></div>
+          <div class="card pipe"><h4>Serving &amp; monitoring</h4><p>FastAPI in Docker (4 ms per payment), tests and CI, daily monitoring and champion/challenger reviews. <a href="monitoring.html">See model health</a>.</p></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div>Built by <strong><a href="https://dckennedy.co.za">Dylan Kennedy</a></strong> · <a href="https://github.com/dckennedy301/fraud-detection-api" target="_blank" rel="noopener">Code on GitHub</a> · <a href="docs" id="docs-link" target="_blank" rel="noopener">API documentation</a></div>
+      <div>Data: <a href="https://www.kaggle.com/datasets/ealaxi/paysim1" target="_blank" rel="noopener">PaySim</a>, E. Lopez-Rojas, A. Elmir &amp; S. Axelsson (2016), CC BY-SA 4.0</div>
+    </div>
+  </footer>
+
+  <script src="charts.js"></script>
+  <script>
+    // ---------------------------------------------------------------- setup
+    const API = document.querySelector('meta[name="api-base"]').content.replace(/\/?$/, "/").replace(/^\/$/, "");
+    const $ = (id) => document.getElementById(id);
+    const pct = (x, d = 0) => (100 * x).toFixed(d) + "%";
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const money = (v) => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e3 ? (v / 1e3).toFixed(1) + "k" : Math.round(v).toString();
+    const KIND = { TRANSFER: "transfer", CASH_OUT: "cash-out" };
+    const DECISION = { block: "Blocked", review: "Review", allow: "Allowed" };
+    const START_HOUR = 9; // the replay starts at 09:00 on the first test day
+    const HOUR_MS = 4000; // one simulated hour at 1× speed
+    const RETRY_MS = 30000;
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    async function fetchWithTimeout(url, options = {}, ms = 8000) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), ms);
+      try { return await fetch(url, { ...options, signal: ctrl.signal }); } finally { clearTimeout(t); }
+    }
+    function setStatus(kind, text) { $("status").className = "status " + kind; $("status-text").textContent = text; }
+
+    // ------------------------------------------------------- server state
+    let mode = null; // "live" or "saved"
+    let snapshot = null;
+    let retryTimer;
+
+    async function loadSnapshot() {
+      if (snapshot) return snapshot;
+      const res = await fetchWithTimeout("replay-snapshot.json", {}, 10000);
+      snapshot = await res.json();
+      return snapshot;
+    }
+    async function checkServer() {
+      try {
+        const res = await fetchWithTimeout(API + "health", {}, 6000);
+        const body = await res.json();
+        if (res.ok && body.model_loaded) return setMode("live");
+      } catch { /* offline */ }
+      setMode("saved");
+    }
+    async function setMode(next) {
+      if (next === "saved") {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(checkServer, RETRY_MS);
+        try { await loadSnapshot(); } catch {
+          setStatus("offline", "Model offline");
+          $("offline").classList.add("show");
+          $("play-text").textContent = "Replay unavailable";
+          $("play").disabled = true;
+          return;
+        }
+      }
+      const changed = mode !== next;
+      mode = next;
+      setStatus(next === "live" ? "online" : "offline", next === "live" ? "Model online" : "Saved replay");
+      $("offline").classList.toggle("show", next === "saved");
+      $("docs-link").style.display = next === "live" ? "" : "none";
+      $("play").disabled = false;
+      if (!playing) $("play-text").textContent = hourIndex === START_HOUR ? "Play the replay" : "Resume";
+      if (changed && next === "saved" && playing) { /* keep playing from the recording */ }
+    }
+
+    async function getHour(h) {
+      if (mode === "live") {
+        try {
+          const res = await fetchWithTimeout(API + "replay?hour=" + h, {}, 8000);
+          if (res.ok) return await res.json();
+          if (res.status === 429) await new Promise((r) => setTimeout(r, 3000));
+        } catch { await setMode("saved"); }
+      }
+      const snap = await loadSnapshot();
+      return snap.hours.find((x) => x.hour === h) || snap.hours[h % snap.hours.length];
+    }
+
+    // ------------------------------------------------------------- replay
+    let playing = false, speed = 1, hourIndex = START_HOUR, totals, runId = 0;
+
+    function resetTotals() {
+      totals = { n: 0, reviewed: 0, blocked: 0, fraud: 0, caught: 0, fraudValue: 0, caughtValue: 0, falseAlerts: 0 };
+      renderTotals();
+      $("alerts").innerHTML = '<li class="empty">Press play to start the replay.</li>';
+      $("ticker").innerHTML = '<li class="empty">Waiting for the first hour.</li>';
+      $("missed").innerHTML = '<li class="empty">None yet.</li>';
+      $("missed-note").textContent = "";
+      $("progress").style.width = "0";
+    }
+    function renderTotals() {
+      $("c-n").textContent = totals.n.toLocaleString("en");
+      $("c-review").textContent = totals.reviewed.toLocaleString("en");
+      $("c-block").textContent = totals.blocked.toLocaleString("en");
+      $("c-caught").textContent = `${totals.caught} of ${totals.fraud}`;
+      $("c-value").textContent = totals.fraudValue ? pct(totals.caughtValue / totals.fraudValue) : "–";
+      $("c-false").textContent = totals.falseAlerts.toLocaleString("en");
+    }
+    function setClock(d) {
+      const hh = String(d.hour_of_day).padStart(2, "0");
+      $("clock").textContent = `Day ${d.day} · ${hh}:00`;
+      $("clock-sub").textContent = `Hour ${d.hour + 1} of ${d.hours} in the test days · ${d.n.toLocaleString("en")} payments`;
+    }
+    function prepend(listId, html, max) {
+      const list = $(listId);
+      list.querySelector(".empty")?.remove();
+      list.insertAdjacentHTML("afterbegin", html);
+      list.firstElementChild.classList.add("new");
+      while (list.children.length > max) list.lastElementChild.remove();
+    }
+    const alertHtml = (a) => `<li><div class="row"><span class="tag ${a.decision}">${DECISION[a.decision]}</span><span class="amt">${money(a.amount)}</span><span class="kind">${KIND[a.type] || a.type}</span><span class="score">score ${pct(a.score)}</span><span class="truth ${a.is_fraud ? "fraud" : "normal"}">${a.is_fraud ? "Confirmed fraud" : "Normal payment"}</span></div>${a.reasons.length ? `<div class="why">${a.reasons.map(esc).join(" · ")}</div>` : ""}</li>`;
+    const tickHtml = (t) => `<li><span class="tag ${t.decision}">${DECISION[t.decision]}</span><span class="amt">${money(t.amount)}</span><span class="kind">${KIND[t.type] || t.type}</span><span class="score">${pct(t.score, 2)}</span></li>`;
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    async function playHour(d, id) {
+      setClock(d);
+      // Spread the hour's events over its playing time: stream sample and alerts.
+      const events = [...d.ticker.map((t) => ["tick", t]), ...d.alerts.slice().reverse().map((a) => ["alert", a])];
+      events.sort(() => 0.5 - Math.random());
+      const span = HOUR_MS / speed;
+      const step = events.length ? span / (events.length + 1) : span;
+      const start = performance.now();
+      let n = 0, reviewed = 0, blocked = 0;
+      for (const [kind, item] of events) {
+        if (id !== runId) return false;
+        if (kind === "tick") prepend("ticker", tickHtml(item), 10);
+        else {
+          prepend("alerts", alertHtml(item), 60);
+          if (item.decision === "block") blocked++; else reviewed++;
+          $("c-review").textContent = (totals.reviewed + reviewed).toLocaleString("en");
+          $("c-block").textContent = (totals.blocked + blocked).toLocaleString("en");
+        }
+        n++;
+        $("c-n").textContent = Math.round(totals.n + (d.n * n) / events.length).toLocaleString("en");
+        $("progress").style.width = pct((d.hour + n / events.length) / d.hours, 2);
+        if (!reduceMotion || speed === 1) await sleep(step);
+      }
+      if (id !== runId) return false;
+      d.missed_fraud.forEach((m) => prepend("missed", `<li><span class="amt">${money(m.amount)}</span> <span class="kind">${KIND[m.type] || m.type}</span> <span class="score">score ${pct(m.score, 1)}</span></li>`, 40));
+      totals.n += d.n; totals.reviewed += d.reviewed; totals.blocked += d.blocked;
+      totals.fraud += d.fraud_n; totals.caught += d.caught; totals.falseAlerts += d.false_alerts;
+      totals.fraudValue += d.fraud_value; totals.caughtValue += d.caught_value;
+      const missedCount = totals.fraud - totals.caught;
+      $("missed-note").textContent = missedCount ? `${missedCount} so far` : "";
+      renderTotals();
+      const rest = span - (performance.now() - start);
+      if (rest > 0) await sleep(Math.min(rest, step));
+      return true;
+    }
+
+    async function loop() {
+      const id = ++runId;
+      while (playing && id === runId) {
+        const d = await getHour(hourIndex);
+        if (!playing || id !== runId) break;
+        if (!(await playHour(d, id))) break;
+        hourIndex = (hourIndex + 1) % d.hours;
+        if (hourIndex === 0) { resetTotals(); }
+      }
+    }
+    function setPlaying(on) {
+      playing = on;
+      $("play-text").textContent = on ? "Pause" : "Resume";
+      $("play-icon").innerHTML = on ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M7 4.5v15l13-7.5z"/>';
+      if (on) loop(); else runId++;
+    }
+    $("play").addEventListener("click", () => setPlaying(!playing));
+    $("reset").addEventListener("click", () => { runId++; hourIndex = START_HOUR; resetTotals(); if (playing) loop(); else $("play-text").textContent = "Play the replay"; });
+    document.querySelectorAll("[data-speed]").forEach((b) => b.addEventListener("click", () => {
+      speed = +b.dataset.speed;
+      document.querySelectorAll("[data-speed]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    }));
+
+    // ------------------------------------------------------------- charts
+    const { lineChart, table, css } = window.Charts;
+
+    function drawCharts(R) {
+      const S = R.summary, B = R.budget, P = R.pr, T = R.training, best = T.best_round;
+      const bi = B.rates.indexOf(B.chosen);
+      const model = B.xgboost;
+
+      // 1. Alert budget
+      $("cap-budget").innerHTML = `The fraud team can review about <strong>${pct(B.chosen, 1)}</strong> of transfers and cash-outs. Reviewing exactly that share of the test payments catches <strong>${pct(model.recall[bi])}</strong> of fraud cases and <strong>${pct(model.value_caught[bi])}</strong> of the stolen money; three times as many would catch ${pct(model.recall[B.rates.indexOf(0.015)])}. (The live review line, set on earlier days, flags ${pct(S.test_alert_rate, 2)} of test payments.)`;
+      lineChart($("chart-budget"), {
+        label: "Share of fraud caught for each alert budget",
+        x: { domain: [0, 0.03], ticks: [0, .005, .01, .015, .02, .025, .03], fmt: (v) => pct(v, 1), title: "Payments sent for review" },
+        y: { domain: [0, 1], ticks: [0, .2, .4, .6, .8, 1], fmt: (v) => pct(v), title: "Fraud caught" },
+        refs: [{ vline: B.chosen }],
+        series: [
+          { color: "--series-compare", dots: true, points: B.rates.map((r, i) => [r, model.value_caught[i]]) },
+          { color: "--series-model", dots: true, points: B.rates.map((r, i) => [r, model.recall[i]]) },
+        ],
+        marks: [{ x: B.chosen, y: model.recall[bi], label: "Team's budget", dx: 8, dy: 18, anchor: "start" }],
+        tooltip: (i) => `<b>Review ${pct(B.rates[i], 2)} of payments</b><br>Cases caught ${pct(model.recall[i])}<br>Stolen value caught ${pct(model.value_caught[i])}<br>${pct(model.precision[i])} of alerts are fraud`,
+      });
+      table("table-budget", ["Reviewed", "Cases caught", "Value caught", "Alerts that are fraud"],
+        B.rates.map((r, i) => [i === bi ? `<b>${pct(r, 2)} (budget)</b>` : pct(r, 2), pct(model.recall[i]), pct(model.value_caught[i]), pct(model.precision[i])]));
+
+      // 2. Precision-recall, resampled on a common recall grid
+      const grid = P.xgboost.points.map(([r]) => r);
+      const curve = (k) => P[k].points;
+      const cx = curve("xgboost"), cl = curve("logistic_regression"), ca = curve("largest_amount");
+      $("cap-pr").innerHTML = `Precision-recall AUC on ${S.n_test.toLocaleString("en")} test payments: XGBoost <strong>${P.xgboost.pr_auc.toFixed(2)}</strong>, logistic regression ${P.logistic_regression.pr_auc.toFixed(2)}, reviewing the largest payments first ${P.largest_amount.pr_auc.toFixed(2)}. Higher means more of the alerts are real fraud at every level of fraud caught.`;
+      lineChart($("chart-pr"), {
+        label: "Precision-recall curves",
+        x: { domain: [0, 1], ticks: [0, .2, .4, .6, .8, 1], fmt: (v) => pct(v), title: "Fraud caught" },
+        y: { domain: [0, 1], ticks: [0, .2, .4, .6, .8, 1], fmt: (v) => pct(v), title: "Alerts that are fraud" },
+        series: [
+          { color: "--series-context", dash: true, points: ca },
+          { color: "--series-compare", points: cl },
+          { color: "--series-model", points: cx },
+        ],
+        tooltip: (i) => `<b>Catching ${pct(grid[i])} of fraud</b><br>XGBoost: ${pct(cx[i][1])} of alerts are fraud<br>Logistic regression ${pct(cl[i][1])} · Largest first ${pct(ca[i][1])}`,
+      });
+      table("table-pr", ["Fraud caught", "XGBoost", "Logistic regression", "Largest first"],
+        [0.2, 0.4, 0.5, 0.6, 0.7, 0.8].map((r) => { const i = Math.round(r * 100); return [pct(r), pct(cx[i][1]), pct(cl[i][1]), pct(ca[i][1])]; })
+          .concat([["<b>PR-AUC</b>", P.xgboost.pr_auc.toFixed(3), P.logistic_regression.pr_auc.toFixed(3), P.largest_amount.pr_auc.toFixed(3)]]));
+
+      // 3. By hour of day
+      const H = R.by_hour;
+      const fraudTotal = H.reduce((s, h) => s + h.fraud, 0), normalTotal = H.reduce((s, h) => s + h.n - h.fraud, 0);
+      const fShare = H.map((h) => h.fraud / fraudTotal), nShare = H.map((h) => (h.n - h.fraud) / normalTotal);
+      const night = H.filter((h) => h.hour >= 1 && h.hour <= 6);
+      const nightRate = night.reduce((s, h) => s + h.fraud, 0) / night.reduce((s, h) => s + h.n, 0);
+      $("cap-hour").innerHTML = `Fraud is spread evenly across the day, while normal payments almost stop at night. Between 01:00 and 06:00, <strong>${pct(nightRate)}</strong> of transfers and cash-outs are fraud, which is why the hour is the model's strongest single clue. Real traffic is less extreme than this simulation.`;
+      const maxShare = Math.max(...fShare, ...nShare);
+      lineChart($("chart-hour"), {
+        label: "Share of fraud and of normal payments by hour of day",
+        x: { domain: [0, 23], ticks: [0, 4, 8, 12, 16, 20, 23], fmt: (v) => String(v).padStart(2, "0") + ":00", title: "Hour of day" },
+        y: { domain: [0, Math.ceil(maxShare * 50) / 50], ticks: Array.from({ length: Math.ceil(maxShare * 50) + 1 }, (_, i) => i / 50), fmt: (v) => pct(v), title: "Share of the day's total" },
+        series: [
+          { color: "--series-compare", points: H.map((h, i) => [h.hour, nShare[i]]) },
+          { color: "--series-model", points: H.map((h, i) => [h.hour, fShare[i]]) },
+        ],
+        tooltip: (i) => `<b>${String(H[i].hour).padStart(2, "0")}:00</b><br>${pct(fShare[i], 1)} of fraud · ${pct(nShare[i], 1)} of normal payments<br>${pct(H[i].fraud / H[i].n, 2)} of this hour's payments are fraud`,
+      });
+      table("table-hour", ["Hour", "Payments", "Fraud", "Fraud rate"], H.map((h) => [String(h.hour).padStart(2, "0") + ":00", h.n.toLocaleString("en"), h.fraud, pct(h.fraud / h.n, 2)]));
+
+      // 4. Training curve
+      const vBest = T.valid_pr_auc[best - 1];
+      $("cap-training").innerHTML = `Each new tree fits the training days better, but precision-recall AUC on the validation days levels off. Training ran to <strong>${T.rounds.length}</strong> trees and kept the first <strong>${best}</strong>, the best on validation (${vBest.toFixed(3)}).`;
+      const all = [...T.train_pr_auc, ...T.valid_pr_auc];
+      lineChart($("chart-training"), {
+        label: "Training and validation precision-recall AUC by number of trees",
+        x: { domain: [0, T.rounds.length], fmt: (v) => v, title: "Number of trees" },
+        y: { domain: [Math.floor(Math.min(...all) * 10) / 10, Math.min(1, Math.ceil(Math.max(...all) * 10) / 10)], fmt: (v) => v.toFixed(1), title: "PR-AUC" },
+        refs: [{ vline: best }],
+        series: [
+          { color: "--series-compare", points: T.rounds.map((r, i) => [r, T.train_pr_auc[i]]) },
+          { color: "--series-model", points: T.rounds.map((r, i) => [r, T.valid_pr_auc[i]]) },
+        ],
+        marks: [{ x: best, y: vBest, label: `Kept ${best} trees`, dy: 22 }],
+        tooltip: (i) => `<b>${T.rounds[i]} trees</b><br>Training ${T.train_pr_auc[i].toFixed(3)}<br>Validation ${T.valid_pr_auc[i].toFixed(3)}`,
+      });
+      table("table-training", ["Trees", "Training PR-AUC", "Validation PR-AUC"],
+        T.rounds.filter((r) => r % 10 === 0 || r === best).map((r) => [r === best ? `<b>${r} (kept)</b>` : r, T.train_pr_auc[r - 1].toFixed(4), T.valid_pr_auc[r - 1].toFixed(4)]));
+
+      // Hero numbers and notes from the same report
+      const A = R.leakage_audit;
+      if (A) $("audit").innerHTML = `<strong>What the model is not allowed to see.</strong> In this simulated data, ${pct(A.fraud_moving_whole_balance)} of fraud moves the sender's entire balance and ${pct(A.normal_moving_whole_balance)} of normal payments do. Given the sender's balance, a model reaches AUC ${A.with_sender_balance.roc_auc.toFixed(4)} and catches ${pct(A.with_sender_balance.recall_at_budget)} of fraud: a quirk of the simulator, not skill. Those fields are left out, so the results here (AUC ${A.without.roc_auc.toFixed(2)}) are what the payment and the recipient's history can really tell.`;
+      $("why").innerHTML = `<strong>Why not accuracy?</strong> Only ${pct(S.fraud_rate, 2)} of transfers and cash-outs are fraud, so allowing everything is ${pct(1 - S.fraud_rate, 2)} accurate and catches nothing. What matters is how much fraud is caught for the alerts a team can handle, and how much money that saves.`;
+    }
+
+    function heroFromInfo(info) {
+      const m = info.metrics;
+      document.querySelector('[data-stat="recall"]').textContent = pct(m.recall);
+      document.querySelector('[data-stat="value"]').textContent = pct(m.value_caught);
+      document.querySelector('[data-stat="block"]').textContent = pct(m.block_precision);
+      document.querySelector('[data-stat="fa"]').textContent = m.false_alerts_per_1000.toFixed(1);
+    }
+
+    fetchWithTimeout("report.json", {}, 10000).then((r) => r.json()).then(drawCharts)
+      .catch(() => { $("perf-sub").textContent = "The performance charts could not be loaded. Full results are in the GitHub README."; });
+    fetchWithTimeout("model-info.json", {}, 10000).then((r) => r.json()).then(heroFromInfo).catch(() => {});
+
+    $("docs-link").href = API + "docs";
+    resetTotals();
+    checkServer();
+  </script>
+</body>
+</html>

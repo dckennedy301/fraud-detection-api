@@ -1,0 +1,48 @@
+# Runs the fraud API and the daily monitoring job on this PC.
+# Tailscale Funnel publishes 127.0.0.1:8001 to the internet on port 8443
+# (the credit-risk API already uses 127.0.0.1:8000 and port 443).
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped          # comes back after a reboot or crash
+
+services:
+  api:
+    <<: *hardening
+    build: .
+    image: fraud-detection-api
+    container_name: fraud-detection-api
+    ports:
+      - "127.0.0.1:8001:8000"      # localhost only: the public way in is Tailscale Funnel
+    environment:
+      ALLOWED_ORIGINS: "https://fraud.dckennedy.co.za"
+      SCORE_LIMIT_PER_MINUTE: "60"
+      REPLAY_LIMIT_PER_MINUTE: "120"
+      MONITORING_DB: /data/monitoring.db
+    volumes:
+      - monitoring-data:/data
+    mem_limit: 1g
+    cpus: 1.0
+
+  # Daily scoring job: simulated traffic for the Model health page (simulate.py).
+  monitor:
+    <<: *hardening
+    image: fraud-detection-api
+    container_name: fraud-detection-monitor
+    depends_on:
+      - api
+    command: ["python", "-m", "fraud_detection.simulate", "--daemon"]
+    environment:
+      MONITORING_DB: /data/monitoring.db
+    volumes:
+      - monitoring-data:/data
+    healthcheck:
+      disable: true                # no web server in this container
+    mem_limit: 768m
+    cpus: 0.5
+
+volumes:
+  monitoring-data:
